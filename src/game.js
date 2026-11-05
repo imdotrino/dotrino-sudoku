@@ -3,6 +3,16 @@ import {
   generate, solve, countSolutions, decodeGivens, encodeGivens, conflicts, isComplete, peers,
 } from './sudoku.js';
 
+/** @typedef {import('./types.js').Grid} Grid */
+/** @typedef {import('./types.js').GameState} GameState */
+/** @typedef {import('./types.js').SavedGame} SavedGame */
+/** @typedef {import('./types.js').HistoryEntry} HistoryEntry */
+/** @typedef {import('./types.js').DifficultySpec} DifficultySpec */
+
+/**
+ * @param {{ puzzle: Grid, solution: Grid, difficulty: string, seed?: number, source?: string, daily?: number | null, unique?: boolean }} init
+ * @returns {GameState}
+ */
 function buildState({ puzzle, solution, difficulty, seed, source, daily, unique }) {
   return {
     difficulty,
@@ -35,6 +45,12 @@ function buildState({ puzzle, solution, difficulty, seed, source, daily, unique 
 // `spec` puede ser un nombre de banda ('easy'..'expert') o un objeto por nivel
 // ({ maxLevel, minLevel, holes }); `opts.label` es la etiqueta de dificultad que
 // se muestra (easy/medium/hard/expert) y se usa para las estrellas/HUD.
+/**
+ * @param {DifficultySpec} spec
+ * @param {number} seed
+ * @param {{ label?: string, source?: string, daily?: number | null }} [opts]
+ * @returns {GameState}
+ */
 export function newGame(spec, seed, opts = {}) {
   const g = generate(spec, seed);
   return buildState({
@@ -45,6 +61,11 @@ export function newGame(spec, seed, opts = {}) {
 }
 
 // Reconstruye una partida desde una cadena de givens (puzzle compartido).
+/**
+ * @param {string} givens 81 dígitos
+ * @param {{ difficulty?: string }} [opts]
+ * @returns {GameState | null} null si los givens no son un puzzle resoluble
+ */
 export function gameFromGivens(givens, opts = {}) {
   const board = decodeGivens(givens);
   if (!board) return null;
@@ -59,16 +80,29 @@ export function gameFromGivens(givens, opts = {}) {
   });
 }
 
-const locked = (s, i) => s.given[i] === 1 || s.hinted[i] === 1;
+const locked = (/** @type {GameState} */ s, /** @type {number} */ i) => s.given[i] === 1 || s.hinted[i] === 1;
 
+/**
+ * @param {GameState} s
+ * @param {number} i
+ */
 export function select(s, i) { s.selected = i; }
 
+/**
+ * @param {GameState} s
+ * @param {number} i
+ */
 function pushHistory(s, i) {
   s.history.push({ i, value: s.cells[i], notes: s.notes[i] });
   if (s.history.length > 300) s.history.shift();
 }
 
 // Quita el dígito v de las notas de los pares (limpieza automática de lápiz).
+/**
+ * @param {GameState} s
+ * @param {number} i
+ * @param {number} v
+ */
 function clearPeerNotes(s, i, v) {
   const bit = 1 << v;
   for (const p of peers(i)) if (s.notes[p] & bit) s.notes[p] &= ~bit;
@@ -77,6 +111,12 @@ function clearPeerNotes(s, i, v) {
 // Núcleo común: coloca/alterna el valor v en la celda i. En notesMode alterna la
 // nota; fuera de notas, si la celda ya tiene v lo BORRA (tocar otra vez = quitar).
 // Devuelve true si cambió el tablero.
+/**
+ * @param {GameState} s
+ * @param {number} i
+ * @param {number} v
+ * @returns {boolean}
+ */
 function putValue(s, i, v) {
   if (i < 0 || locked(s, i) || s.completed) return false;
   if (s.notesMode) {
@@ -101,10 +141,20 @@ function putValue(s, i, v) {
 }
 
 // Teclado: escribe el dígito en la celda seleccionada (modo casilla primero).
+/**
+ * @param {GameState} s
+ * @param {number} v
+ * @returns {boolean}
+ */
 export function inputDigit(s, v) { return putValue(s, s.selected, v); }
 
 // Modo NÚMERO PRIMERO: elige el dígito "en la mano" (toca el mismo para soltarlo).
 // Elegir un dígito apaga la goma.
+/**
+ * @param {GameState} s
+ * @param {number} v
+ * @returns {number}
+ */
 export function setActiveDigit(s, v) {
   s.activeDigit = s.activeDigit === v ? 0 : v;
   if (s.activeDigit) s.eraseMode = false;
@@ -114,6 +164,10 @@ export function setActiveDigit(s, v) {
 // Goma como TOGGLE, exclusiva con número y notas. Al ENCENDER recuerda el número
 // que tenías en la mano; al APAGAR lo vuelve a seleccionar (así sigues colocando
 // sin re-elegirlo). Borra siempre valor + notas (ver eraseAt).
+/**
+ * @param {GameState} s
+ * @returns {boolean}
+ */
 export function setEraseMode(s) {
   s.eraseMode = !s.eraseMode;
   if (s.eraseMode) {
@@ -128,12 +182,23 @@ export function setEraseMode(s) {
 
 // Aplica el dígito en la mano a la celda i (al tocar una casilla). Sin dígito
 // activo no hace nada (solo se seleccionó la casilla).
+/**
+ * @param {GameState} s
+ * @param {number} i
+ * @returns {boolean}
+ */
 export function applyActiveDigit(s, i) {
   return s.activeDigit ? putValue(s, i, s.activeDigit) : false;
 }
 
 // Soltar (drag & drop) el dígito v sobre la casilla i: en notas alterna la nota;
 // si no, COLOCA el valor (reemplaza). Arrastrar nunca borra (no es toggle).
+/**
+ * @param {GameState} s
+ * @param {number} i
+ * @param {number} v
+ * @returns {boolean}
+ */
 export function dropAt(s, i, v) {
   if (i < 0 || locked(s, i) || s.completed) return false;
   if (s.notesMode) {
@@ -153,6 +218,11 @@ export function dropAt(s, i, v) {
 }
 
 // Borra la casilla i: quita el valor Y todas sus notas.
+/**
+ * @param {GameState} s
+ * @param {number} i
+ * @returns {boolean}
+ */
 export function eraseAt(s, i) {
   if (i < 0 || locked(s, i) || s.completed) return false;
   if (!s.cells[i] && !s.notes[i]) return false;
@@ -161,11 +231,19 @@ export function eraseAt(s, i) {
   s.notes[i] = 0;
   return true;
 }
+/**
+ * @param {GameState} s
+ * @returns {boolean}
+ */
 export function erase(s) { return eraseAt(s, s.selected); }
 
+/**
+ * @param {GameState} s
+ * @returns {boolean}
+ */
 export function undo(s) {
   if (s.completed || !s.history.length) return false;
-  const last = s.history.pop();
+  const last = /** @type {HistoryEntry} */ (s.history.pop());   // history no está vacío
   s.cells[last.i] = last.value;
   s.notes[last.i] = last.notes;
   s.selected = last.i;
@@ -175,6 +253,10 @@ export function undo(s) {
 // Revela la celda seleccionada (o la primera vacía) con su valor correcto.
 // El presupuesto de pistas es un consumible GLOBAL (se gana compartiendo); el
 // llamador comprueba el saldo y lo descuenta. Aquí solo se revela.
+/**
+ * @param {GameState} s
+ * @returns {boolean}
+ */
 export function hint(s) {
   if (s.completed) return false;
   let i = s.selected;
@@ -195,6 +277,10 @@ export function hint(s) {
   return true;
 }
 
+/**
+ * @param {GameState} s
+ * @returns {boolean}
+ */
 export function toggleNotes(s) {
   s.notesMode = !s.notesMode;
   if (s.notesMode && s.eraseMode) { s.activeDigit = s.prevDigit || 0; s.eraseMode = false; } // notas apaga la goma
@@ -202,6 +288,9 @@ export function toggleNotes(s) {
 }
 
 // Vuelve el tablero a su estado inicial (solo los givens).
+/**
+ * @param {GameState} s
+ */
 export function restart(s) {
   for (let i = 0; i < 81; i++) {
     if (!s.given[i]) { s.cells[i] = 0; s.hinted[i] = 0; }
@@ -214,6 +303,10 @@ export function restart(s) {
 }
 
 // Serializa lo necesario para reanudar (arrays planos; sin métodos).
+/**
+ * @param {GameState} s
+ * @returns {SavedGame}
+ */
 export function serialize(s) {
   return {
     difficulty: s.difficulty, seed: s.seed, source: s.source, daily: s.daily, unique: s.unique,
@@ -224,18 +317,27 @@ export function serialize(s) {
   };
 }
 
+/**
+ * Reconstruye una partida guardada; null si el registro no tiene forma de partida.
+ * @param {Partial<SavedGame> | null | undefined} o
+ * @returns {GameState | null}
+ */
 export function deserialize(o) {
+  // Sin casillas, dadas o solución no hay partida que reanudar (un registro a medias
+  // reventaba más tarde al pintar el tablero).
   if (!o || !Array.isArray(o.cells) || o.cells.length !== 81) return null;
+  if (!Array.isArray(o.given) || !Array.isArray(o.solution)) return null;
+  const { cells, given, solution } = o;
   return {
     difficulty: o.difficulty || 'medium', seed: o.seed || 0,
     source: o.source || 'normal', daily: o.daily || null, unique: o.unique !== false,
-    given: o.given, hinted: o.hinted || new Array(81).fill(0),
-    cells: o.cells, solution: o.solution, notes: o.notes || new Array(81).fill(0),
+    given, hinted: o.hinted || new Array(81).fill(0),
+    cells, solution, notes: o.notes || new Array(81).fill(0),
     selected: typeof o.selected === 'number' ? o.selected : -1,
     activeDigit: 0, prevDigit: 0, eraseMode: false,
     notesMode: !!o.notesMode, mistakes: o.mistakes || 0,
     hintsUsed: o.hintsUsed || 0,
     elapsedMs: o.elapsedMs || 0, completed: !!o.completed,
-    history: [], givensStr: o.givensStr || encodeGivens(o.given.map((g, i) => (g ? o.cells[i] : 0))),
+    history: [], givensStr: o.givensStr || encodeGivens(given.map((g, i) => (g ? cells[i] : 0))),
   };
 }

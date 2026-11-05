@@ -12,7 +12,7 @@ import {
 import {
   allNodes, nodeById, edges, maxRow, regions, totalStars, maxStars, nodeStars,
   isDone, isUnlocked, starsMissing, computeStars, nextNodeId, followingNodeId,
-  firstNodeId,
+  firstNodeId, nodeProgress,
 } from './levels.js';
 import { createBoard } from './board.js';
 import { getIdentity } from './services/identity.js';
@@ -24,8 +24,15 @@ import '@dotrino/share';
 import '@dotrino/support';   // moneda flotante de la vista de juego (en el mapa la pone el topbar)
 import '@dotrino/topbar';    // barra superior estándar del ecosistema (§5)
 
+/** @typedef {import('./types.js').GameState} GameState */
+/** @typedef {import('./types.js').GameCtx} GameCtx */
+/** @typedef {import('./types.js').Progress} Progress */
+/** @typedef {import('./types.js').NodeProgress} NodeProgress */
+/** @typedef {import('./types.js').Saves} Saves */
+/** @typedef {import('./types.js').SaveRecord} SaveRecord */
+
 // ---------- Iconos (SVG de confianza) ----------
-const SVG = (p, fill) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="${fill || 'none'}" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const SVG = (/** @type {string} */ p, /** @type {string} */ fill = '') => `<svg viewBox="0 0 24 24" width="22" height="22" fill="${fill || 'none'}" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const IC = {
   notes: SVG('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   erase: SVG('<path d="M3 16 13 6a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-5 5H9z"/><path d="M9 22h11"/>'),
@@ -42,7 +49,9 @@ const IC = {
 const STARTING_HINTS = 3;
 
 // ---------- Estado ----------
-const app = document.getElementById('app');
+const appEl = document.getElementById('app');
+if (!appEl) throw new Error('sudoku: #app not found');
+const app = appEl;
 const screen = h('div', { class: 'screen' });
 const toastEl = h('div', { class: 'toast' });
 
@@ -109,8 +118,12 @@ shareEl.addEventListener('cc-share-close', () => { shareEl.open = false; });
 shareEl.addEventListener('cc-share-shared', onShared);
 app.append(shareEl);
 
+/** @type {{ close: () => void } | null} */
 let gameLayer = null;
-let mapTour = null, gameTour = null;
+/** @type {ReturnType<typeof createTutorial> | null} */
+let mapTour = null;
+/** @type {ReturnType<typeof createTutorial> | null} */
+let gameTour = null;
 
 // Tutorial guiado (burbujas del ecosistema, una sola vez). Una tanda en el mapa
 // y otra la primera vez que entras a una partida; comparten storageKey.
@@ -149,22 +162,50 @@ function ensureGameTutorial() {
   });
 }
 
+/** @type {Progress} */
 let progress = {};
+/** @type {Saves} */
 let saves = { map: {}, last: null };   // partidas en curso por nivel (reanudar)
+/** @type {GameState | null} */
 let game = null;          // estado de la partida actual (o null)
+/** @type {ReturnType<typeof createBoard> | null} */
 let board = null;         // controlador del tablero (perezoso)
 let view = 'map';         // 'map' | 'game'
+/** @type {ReturnType<typeof setInterval> | null} */
 let timer = null;
 let lastTick = 0;
-let saveTimer = null;
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let saveTimer;
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let toastTimer;
+
+/**
+ * La partida en curso. Los manejadores del tablero solo existen con una abierta:
+ * si falta, es un fallo y se dice.
+ * @returns {GameState}
+ */
+function currentGame() {
+  if (!game) throw new Error('sudoku: no game in progress');
+  return game;
+}
+/** El tablero, que se crea al abrir la primera partida. @returns {ReturnType<typeof createBoard>} */
+function currentBoard() {
+  if (!board) throw new Error('sudoku: board not created');
+  return board;
+}
 
 // ---------- Utilidades ----------
+/**
+ * @param {string} msg
+ * @param {number} [ms]
+ */
 function showToast(msg, ms = 2400) {
   toastEl.textContent = msg; toastEl.classList.add('show');
-  clearTimeout(showToast._t); showToast._t = setTimeout(() => toastEl.classList.remove('show'), ms);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
 }
 // Si el almacén no abre, la partida sigue pero NO se guarda: se dice (store.js, sin repliegue).
 import('./store.js').then(({ onStoreProblem }) => onStoreProblem(() => showToast('⚠ ' + t('storeProblem'), 8000)));
+/** @param {number} ms */
 function fmtTime(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   const m = Math.floor(s / 60);
@@ -172,6 +213,11 @@ function fmtTime(ms) {
 }
 const hintsBalance = () => (typeof progress.hints === 'number' ? progress.hints : STARTING_HINTS);
 
+/**
+ * Clave de día YYYYMMDD en hora local.
+ * @param {number} ms
+ * @returns {number}
+ */
 function dayKeyFrom(ms) {
   const d = new Date(ms);
   return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
@@ -184,6 +230,7 @@ function dailyDifficulty() {
 
 // ---------- Persistencia ----------
 // Clave estable por partida: nivel (nodo), reto diario o puzzle compartido.
+/** @param {GameCtx | null | undefined} ctx */
 function ctxKey(ctx) {
   if (!ctx) return 'X';
   if (ctx.kind === 'daily') return 'D:' + ctx.date;
@@ -193,12 +240,13 @@ function ctxKey(ctx) {
 function persistGame() {
   if (!game) return;
   const key = ctxKey(game.ctx);
-  saves.map[key] = { ...serialize(game), ctx: game.ctx };
+  saves.map[key] = { ...serialize(game), ctx: /** @type {GameCtx} */ (game.ctx) };
   saves.last = key;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { saveSaves(saves).catch(() => {}); }, 350);
 }
 // Al resolver un nivel ya no se reanuda: se borra su partida guardada.
+/** @param {string} key */
 function clearSave(key) {
   if (saves.map[key]) {
     delete saves.map[key];
@@ -207,6 +255,11 @@ function clearSave(key) {
   }
 }
 function lastSave() { return saves.last ? saves.map[saves.last] : null; }
+/**
+ * @param {SaveRecord} rec
+ * @param {GameCtx} [ctx]
+ * @returns {boolean} false si el registro no se puede reanudar
+ */
 function resumeRecord(rec, ctx) {
   game = deserialize(rec);
   if (!game) return false;
@@ -289,6 +342,7 @@ function renderMap() {
   });
 }
 
+/** @param {GameCtx | null | undefined} ctx */
 function ctxLabel(ctx) {
   if (!ctx) return t('custom');
   if (ctx.kind === 'daily') return t('dailyChallenge');
@@ -307,17 +361,18 @@ function renderMapGraph() {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('class', 'map-edges');
-  svg.setAttribute('width', MAP_W); svg.setAttribute('height', H);
+  svg.setAttribute('width', String(MAP_W)); svg.setAttribute('height', String(H));
   svg.setAttribute('viewBox', `0 0 ${MAP_W} ${H}`);
-  const cx = n => n.x * MAP_W;
+  const cx = (/** @type {import('./types.js').MapNode} */ n) => n.x * MAP_W;
   // El mapa SUBE: el nivel 1 (row 0) queda abajo y se asciende hacia las regiones
   // más difíciles arriba. Se invierte la fila respecto al total.
-  const cy = n => PAD_Y + (rows - 1 - n.row) * ROW_H;
+  const cy = (/** @type {import('./types.js').MapNode} */ n) => PAD_Y + (rows - 1 - n.row) * ROW_H;
   for (const [a, b] of edges()) {
-    const na = nodeById(a), nb = nodeById(b);
+    // Las aristas salen del propio grafo: sus dos extremos existen siempre.
+    const na = /** @type {import('./types.js').MapNode} */ (nodeById(a)), nb = /** @type {import('./types.js').MapNode} */ (nodeById(b));
     const line = document.createElementNS(ns, 'line');
-    line.setAttribute('x1', cx(na)); line.setAttribute('y1', cy(na));
-    line.setAttribute('x2', cx(nb)); line.setAttribute('y2', cy(nb));
+    line.setAttribute('x1', String(cx(na))); line.setAttribute('y1', String(cy(na)));
+    line.setAttribute('x2', String(cx(nb))); line.setAttribute('y2', String(cy(nb)));
     const travelled = isDone(progress, a) && (isDone(progress, b) || isUnlocked(progress, b));
     line.setAttribute('class', 'edge' + (travelled ? ' on' : ''));
     svg.appendChild(line);
@@ -372,9 +427,11 @@ function renderMapGraph() {
 // =====================================================================
 //  Arranque de partidas
 // =====================================================================
+/** @param {string} id */
 function startNode(id) {
   const n = nodeById(id);
   if (!n || !isUnlocked(progress, id)) return;
+  /** @type {GameCtx} */
   const ctx = { kind: 'level', nodeId: id, boss: n.type === 'boss', region: n.region };
   const saved = saves.map['L:' + id];
   // Reanudar el nivel lleno si quedó a medias; si no, generarlo nuevo.
@@ -387,6 +444,7 @@ function startNode(id) {
 function startDaily() {
   if ((progress.daily || {}).last === todayKey()) return;
   const date = todayKey();
+  /** @type {GameCtx} */
   const ctx = { kind: 'daily', date };
   const saved = saves.map['D:' + date];
   if (saved && !saved.completed && resumeRecord(saved, ctx)) return;
@@ -396,19 +454,21 @@ function startDaily() {
   game.selected = -1;   // sin casilla preseleccionada: número primero limpio
   openGame();
 }
+/** @param {string} givens */
 function startShared(givens) {
+  /** @type {GameCtx} */
   const ctx = { kind: 'shared', givens };
   const saved = saves.map['S:' + givens];
   if (saved && !saved.completed && resumeRecord(saved, ctx)) return;
   const g = gameFromGivens(givens);
   if (!g) { showToast(t('badLink')); renderMap(); return; }
   game = g;
-  game.ctx = ctx;
-  game.selected = -1;   // sin casilla preseleccionada: número primero limpio
+  g.ctx = ctx;
+  g.selected = -1;   // sin casilla preseleccionada: número primero limpio
   openGame();
   // Aviso transparente: si el enlace trae un puzzle con varias soluciones, solo se
   // marcan los errores de regla (no hay una solución única contra la cual comparar).
-  if (!game.unique) showToast(t('multiSolution'));
+  if (!g.unique) showToast(t('multiSolution'));
 }
 
 // =====================================================================
@@ -428,8 +488,10 @@ function openGame() {
 function closeGameLayer() { if (gameLayer) { const l = gameLayer; gameLayer = null; l.close(); } }
 
 function renderGame() {
+  const game = currentGame();
+  const board = currentBoard();
   const ctx = game.ctx;
-  const isBoss = ctx && ctx.boss;
+  const isBoss = ctx && ctx.kind === 'level' && ctx.boss;
   const head = h('div', { class: 'game-head' },
     h('dotrino-back', {
       class: 'cc-back', floating: '', lang: getLang(),
@@ -464,9 +526,19 @@ function renderGame() {
   board.update(game);
 }
 
+/**
+ * @param {string} key
+ * @param {HTMLElement} valEl
+ */
 function stat(key, valEl) {
   return h('div', { class: 'stat' }, h('span', { class: 'k' }, t(key)), h('span', { class: 'v' }, valEl));
 }
+/**
+ * @param {string} key
+ * @param {string} icon SVG de confianza
+ * @param {() => void} onclick
+ * @param {{ active?: boolean, disabled?: boolean, badge?: number }} [opts]
+ */
 function tool(key, icon, onclick, opts = {}) {
   const btn = h('button', {
     class: 'tool' + (opts.active ? ' active' : ''), 'data-testid': 'tool-' + key,
@@ -479,18 +551,22 @@ function tool(key, icon, onclick, opts = {}) {
 // ---------- Acciones del juego (modo NÚMERO PRIMERO) ----------
 // Tocar una casilla: si la goma está activa, la borra; si hay un dígito "en la
 // mano", lo coloca (o lo quita si ya estaba); si no, solo la selecciona.
+/** @param {number} i */
 function onSelect(i) {
+  const game = currentGame();
   if (game.paused || game.completed) return;
   select(game, i);
   let changed = false;
   if (game.eraseMode) changed = eraseAt(game, i);
   else if (game.activeDigit) changed = applyActiveDigit(game, i);
   if (changed) afterMove();
-  else { board.update(game); persistGame(); }
+  else { currentBoard().update(game); persistGame(); }
 }
 // Tocar un número del teclado: lo toma "en la mano" (toggle). Si ya hay una casilla
 // seleccionada, lo coloca también ahí.
+/** @param {number} v */
 function onDigit(v) {
+  const game = currentGame();
   if (game.paused || game.completed) return;
   // Elegir un número SOLO lo toma "en la mano" (pen). Nunca modifica una casilla:
   // ni valores ni notas cambian al cambiar de número. Colocar/anotar/borrar es
@@ -500,7 +576,12 @@ function onDigit(v) {
   renderGame();
 }
 // Soltar un número arrastrado sobre una casilla: lo coloca y lo deja "en la mano".
+/**
+ * @param {number} i
+ * @param {number} v
+ */
 function onDrop(i, v) {
+  const game = currentGame();
   if (game.paused || game.completed) return;
   game.eraseMode = false;
   game.activeDigit = v;            // el número soltado queda en la mano
@@ -511,14 +592,16 @@ function onDrop(i, v) {
 }
 // Goma como toggle puro: solo enciende/apaga; borrar requiere tocar la casilla.
 function doErase() {
+  const game = currentGame();
   if (game.paused || game.completed) return;
   setEraseMode(game);
   select(game, -1);
   renderGame();
 }
-function doUndo() { if (game.paused) return; if (undo(game)) { renderGame(); persistGame(); } else showToast(t('noUndo')); }
-function doToggleNotes() { if (game.paused) return; toggleNotes(game); renderGame(); persistGame(); }
+function doUndo() { const game = currentGame(); if (game.paused) return; if (undo(game)) { renderGame(); persistGame(); } else showToast(t('noUndo')); }
+function doToggleNotes() { const game = currentGame(); if (game.paused) return; toggleNotes(game); renderGame(); persistGame(); }
 function doHint() {
+  const game = currentGame();
   if (game.paused || game.completed) return;
   if (hintsBalance() <= 0) { showToast(t('noHints')); return; }
   if (hint(game)) {
@@ -528,18 +611,20 @@ function doHint() {
   }
 }
 function togglePause() {
+  const game = currentGame();
   if (game.completed) return;
   game.paused = !game.paused;
   if (!game.paused) lastTick = Date.now();
   renderGame();
 }
 function afterMove() {
-  board.update(game);
+  const game = currentGame();
+  currentBoard().update(game);
   persistGame();
   // refrescar badge de pistas / botón undo sin re-render completo
   const hb = screen.querySelector('[data-testid="tool-hint"] .badge');
   if (hb) hb.textContent = String(hintsBalance());
-  const undoBtn = screen.querySelector('[data-testid="tool-undo"]');
+  const undoBtn = /** @type {HTMLButtonElement | null} */ (screen.querySelector('[data-testid="tool-undo"]'));
   if (undoBtn) undoBtn.disabled = !game.history.length;
   const mEl = screen.querySelector('.hud .meta .stat:nth-child(2) .v span');
   if (mEl) { mEl.textContent = String(game.mistakes); mEl.className = game.mistakes ? 'bad' : ''; }
@@ -549,6 +634,7 @@ function afterMove() {
 // =====================================================================
 //  Compartir (motivado: da PISTAS consumibles)
 // =====================================================================
+/** @param {string} givens */
 function buildShareLink(givens) {
   return location.origin + location.pathname + '#g=' + givens;
 }
@@ -562,7 +648,8 @@ function shareCurrent() {
 function onShared() {
   if (!game || !game.ctx || game.ctx.kind !== 'level') return;
   const id = game.ctx.nodeId;
-  const p = progress[id] || (progress[id] = {});
+  /** @type {NodeProgress} */
+  const p = nodeProgress(progress, id) || (progress[id] = {});
   if (p.shared) return;            // una pista por nivel
   p.shared = true;
   progress.hints = hintsBalance() + 1;
@@ -579,14 +666,17 @@ function onShared() {
 //  Victoria
 // =====================================================================
 async function onWin() {
+  const game = currentGame();
   stopTimer();
   game.paused = false;
-  const ctx = game.ctx || {};
+  const ctx = game.ctx;
+  // Toda partida se abre con su contexto (nivel, diario o enlace).
+  if (!ctx) throw new Error('sudoku: finished game has no context');
   let earned = 0, record = false, regionMsg = null;
 
   if (ctx.kind === 'level') {
     earned = computeStars(game);
-    const prev = progress[ctx.nodeId] || {};
+    const prev = nodeProgress(progress, ctx.nodeId) || {};
     record = !prev.bestMs || game.elapsedMs < prev.bestMs;
     progress[ctx.nodeId] = {
       done: true,
@@ -598,7 +688,7 @@ async function onWin() {
     // ¿se abrió una región nueva al vencer a un jefe?
     if (ctx.boss) {
       const here = nodeById(ctx.nodeId);
-      const nextEntry = allNodes().find(n => n.requires.includes(ctx.nodeId) && n.row > here.row);
+      const nextEntry = here && allNodes().find(n => n.requires.includes(ctx.nodeId) && n.row > here.row);
       if (nextEntry && isUnlocked(progress, nextEntry.id)) regionMsg = t('regionUnlocked', { r: nextEntry.region + 1 });
     }
   } else if (ctx.kind === 'daily') {
@@ -613,17 +703,21 @@ async function onWin() {
   showWinModal({ ctx, earned, record, regionMsg });
 }
 
+/**
+ * @param {{ ctx: GameCtx, earned: number, record: boolean, regionMsg: string | null }} win
+ */
 function showWinModal({ ctx, earned, record, regionMsg }) {
+  const finished = currentGame();
   const isLevel = ctx.kind === 'level';
-  const isBoss = !!ctx.boss;
+  const isBoss = ctx.kind === 'level' && !!ctx.boss;
   const starsRow = h('div', { class: 'win-stars', 'data-testid': 'win-stars' });
   if (isLevel) for (let k = 1; k <= 3; k++) {
     const on = k <= earned;
     starsRow.append(h('span', { class: 'ws' + (on ? ' on' : ''), html: IC.star, style: { animationDelay: (k * 0.12) + 's' } }));
   }
 
-  const next = isLevel ? followingNodeId(progress, ctx.nodeId) : null;
-  const alreadyShared = isLevel && progress[ctx.nodeId] && progress[ctx.nodeId].shared;
+  const next = ctx.kind === 'level' ? followingNodeId(progress, ctx.nodeId) : null;
+  const alreadyShared = ctx.kind === 'level' && nodeProgress(progress, ctx.nodeId)?.shared;
 
   const modal = h('div', { class: 'modal win' },
     h('div', { class: 'win-emoji' }, isBoss ? '👑' : '🎉'),
@@ -631,8 +725,8 @@ function showWinModal({ ctx, earned, record, regionMsg }) {
     isLevel ? starsRow : null,
     regionMsg ? h('div', { class: 'record-tag' }, regionMsg) : null,
     h('div', { class: 'win-meta' },
-      h('div', { class: 's' }, h('div', { class: 'k' }, t('yourTime')), h('div', { class: 'v' }, fmtTime(game.elapsedMs))),
-      isLevel ? h('div', { class: 's' }, h('div', { class: 'k' }, t('difficulty')), h('div', { class: 'v' }, t(game.difficulty))) : null,
+      h('div', { class: 's' }, h('div', { class: 'k' }, t('yourTime')), h('div', { class: 'v' }, fmtTime(finished.elapsedMs))),
+      isLevel ? h('div', { class: 's' }, h('div', { class: 'k' }, t('difficulty')), h('div', { class: 'v' }, t(finished.difficulty))) : null,
     ),
     record && isLevel ? h('div', { class: 'record-tag' }, t('newRecord')) : null,
     // share motivado
@@ -650,10 +744,12 @@ function showWinModal({ ctx, earned, record, regionMsg }) {
 }
 
 // ---------- Overlay genérico ----------
+/** @type {HTMLDivElement | null} */
 let overlayEl = null;
+/** @param {HTMLElement} modal */
 function openOverlay(modal) {
   closeOverlay();
-  overlayEl = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlayEl) {} } }, modal);
+  overlayEl = h('div', { class: 'overlay', onclick: (/** @type {Event} */ e) => { if (e.target === overlayEl) {} } }, modal);
   app.append(overlayEl);
 }
 function closeOverlay() { if (overlayEl) { overlayEl.remove(); overlayEl = null; } }
@@ -678,7 +774,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowRight') c = (c + 1) % 9;
   else return;
   // Las flechas solo NAVEGAN (no pintan aunque haya un dígito en la mano).
-  select(game, r * 9 + c); board.update(game); persistGame(); e.preventDefault();
+  select(game, r * 9 + c); currentBoard().update(game); persistGame(); e.preventDefault();
 });
 
 // guardar/pausar al ocultar la pestaña

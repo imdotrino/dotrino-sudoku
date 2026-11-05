@@ -3,7 +3,22 @@
 import { h } from './dom.js';
 import { conflicts, peers, digitCounts } from './sudoku.js';
 
+/** @typedef {import('./types.js').GameState} GameState */
+
+/**
+ * Lo que el tablero avisa a la app.
+ * @typedef {object} BoardHandlers
+ * @property {(i: number) => void} onSelect      tocar una casilla
+ * @property {(n: number) => void} onDigit       tocar un número del teclado
+ * @property {(i: number, v: number) => void} onDrop  soltar un número arrastrado en una casilla
+ */
+
+/**
+ * @param {BoardHandlers} handlers
+ * @returns {{ grid: HTMLDivElement, pad: HTMLDivElement, update: (s: GameState) => void }}
+ */
 export function createBoard(handlers) {
+  /** @type {Array<{ cell: HTMLDivElement, val: HTMLSpanElement, notes: HTMLDivElement, noteEls: HTMLSpanElement[] }>} */
   const cellEls = [];
   const grid = h('div', { class: 'board', 'data-testid': 'board' });
   for (let i = 0; i < 81; i++) {
@@ -13,6 +28,7 @@ export function createBoard(handlers) {
       onclick: () => handlers.onSelect(i),
     });
     const notes = h('div', { class: 'notes' });
+    /** @type {HTMLSpanElement[]} */
     const noteEls = [];
     for (let n = 1; n <= 9; n++) { const ne = h('span', { class: 'note' }); noteEls.push(ne); notes.append(ne); }
     const val = h('span', { class: 'val' });
@@ -23,9 +39,10 @@ export function createBoard(handlers) {
 
   // --- Arrastrar (drag & drop) números del teclado a las casillas ---
   // Basado en pointer events → funciona con ratón Y con el dedo (táctil).
+  /** @type {{ v: number, x0: number, y0: number, moved: boolean, ghost: HTMLDivElement | null } | null} */
   let drag = null;        // { v, x0, y0, moved, ghost }
   let justDragged = false; // suprime el click que sigue a un arrastre
-  const cellUnder = (x, y) => { const el = document.elementFromPoint(x, y); return el ? el.closest('.cell') : null; };
+  const cellUnder = (/** @type {number} */ x, /** @type {number} */ y) => { const el = document.elementFromPoint(x, y); return el ? /** @type {HTMLElement | null} */ (el.closest('.cell')) : null; };
   const clearDropTarget = () => { const t = grid.querySelector('.cell.drop-target'); if (t) t.classList.remove('drop-target'); };
   function endDrag() {
     if (drag && drag.ghost) drag.ghost.remove();
@@ -34,6 +51,7 @@ export function createBoard(handlers) {
     drag = null;
   }
 
+  /** @type {Array<{ btn: HTMLButtonElement, count: HTMLSpanElement }>} */
   const padBtns = [];
   const pad = h('div', { class: 'pad', 'data-testid': 'pad' });
   for (let n = 1; n <= 9; n++) {
@@ -58,8 +76,9 @@ export function createBoard(handlers) {
         document.body.appendChild(drag.ghost);
         document.body.classList.add('dragging-num');
       }
-      drag.ghost.style.left = e.clientX + 'px';
-      drag.ghost.style.top = e.clientY + 'px';
+      const ghost = /** @type {HTMLDivElement} */ (drag.ghost);   // existe desde que se movió
+      ghost.style.left = e.clientX + 'px';
+      ghost.style.top = e.clientY + 'px';
       clearDropTarget();
       const cell = cellUnder(e.clientX, e.clientY);
       if (cell) cell.classList.add('drop-target');
@@ -82,6 +101,7 @@ export function createBoard(handlers) {
     pad.append(btn);
   }
 
+  /** @param {GameState} s */
   function update(s) {
     const conf = conflicts(s.cells);
     const sel = s.selected;
@@ -94,7 +114,7 @@ export function createBoard(handlers) {
       const { cell, val, notes, noteEls } = cellEls[i];
       const v = s.cells[i];
       if (v) {
-        val.textContent = v;
+        val.textContent = String(v);
         val.style.display = '';
         notes.style.display = 'none';
       } else {
@@ -109,7 +129,7 @@ export function createBoard(handlers) {
         for (let n = 1; n <= 9; n++) {
           const on = s.notes[i] & (1 << n);
           const el = noteEls[n - 1];
-          el.textContent = on ? n : '';
+          el.textContent = on ? String(n) : '';
           el.classList.toggle('bad', !!on && !!(used & (1 << n)));   // candidato imposible
           el.classList.toggle('hi', !!on && n === activeV);          // resalta el nº en la mano
         }
@@ -121,7 +141,7 @@ export function createBoard(handlers) {
       cell.classList.toggle('given', s.given[i] === 1);
       cell.classList.toggle('hinted', s.hinted[i] === 1);
       cell.classList.toggle('user', isUser);
-      cell.classList.toggle('wrong', isWrong);
+      cell.classList.toggle('wrong', !!isWrong);
       cell.classList.toggle('selected', i === sel);
       cell.classList.toggle('peer', peerSet ? peerSet.has(i) : false);
       cell.classList.toggle('same', !!v && v === activeV && i !== sel);
@@ -132,7 +152,7 @@ export function createBoard(handlers) {
     for (let n = 1; n <= 9; n++) {
       const remaining = 9 - counts[n];
       const { btn, count } = padBtns[n - 1];
-      count.textContent = remaining > 0 ? remaining : '';
+      count.textContent = remaining > 0 ? String(remaining) : '';
       btn.classList.toggle('done', remaining <= 0);
       btn.classList.toggle('active', n === s.activeDigit);   // dígito "en la mano"
     }

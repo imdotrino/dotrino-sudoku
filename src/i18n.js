@@ -1,5 +1,6 @@
 // Bilingüe es/en (§9). El idioma es una preferencia efímera de UI → localStorage.
 // Español neutro / de Ecuador: TUTEO (tú), nunca voseo ni argentinismos.
+/** @type {Record<'es' | 'en', Record<string, string>>} */
 const DICT = {
   es: {
     storeProblem: 'No se pudo abrir tu almacén: esta partida no se guardará.',
@@ -104,20 +105,29 @@ const LS_LANG_OLD = 'sudoku.lang';
   } catch {}
 })();
 
+/** @type {'es' | 'en'} */
 let lang = (() => {
   try { const s = localStorage.getItem(LS_LANG); if (s === 'es' || s === 'en') return s; } catch {}
   return (navigator.language || 'es').toLowerCase().startsWith('en') ? 'en' : 'es';
 })();
 
+/** @returns {'es' | 'en'} */
 export function getLang() { return lang; }
+/** @param {string} l */
 export function setLang(l) {
   lang = l === 'en' ? 'en' : 'es';
   try { localStorage.setItem(LS_LANG, lang); } catch {}
   try { document.documentElement.lang = lang; } catch {}
 }
 
+/**
+ * Texto traducido; `{n}` en el texto se sustituye por `params.n`.
+ * @param {string} key
+ * @param {Record<string, string | number>} [params]
+ * @returns {string}
+ */
 export function t(key, params) {
   let s = (DICT[lang] && DICT[lang][key]) ?? DICT.es[key] ?? key;
-  if (params) for (const k in params) s = s.replaceAll('{' + k + '}', params[k]);
+  if (params) for (const k in params) s = s.replaceAll('{' + k + '}', String(params[k]));
   return s;
 }

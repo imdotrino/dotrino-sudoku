@@ -3,13 +3,18 @@
 // DETERMINISTA por semilla: el mismo (dificultad, semilla) produce el mismo puzzle,
 // así un enlace #fragment lo reproduce exacto y el reto diario es igual para todos.
 
+/** @typedef {import('./types.js').Grid} Grid */
+/** @typedef {import('./types.js').Band} Band */
+/** @typedef {import('./types.js').DifficultySpec} DifficultySpec */
+/** @typedef {import('./types.js').GeneratedPuzzle} GeneratedPuzzle */
+
 export const SIZE = 81;
 const BOX = 3;
 const ALL = 0x3FE; // bits 1..9 encendidos (bit v = 1<<v)
 
-const boxOf = (r, c) => ((r / BOX) | 0) * BOX + ((c / BOX) | 0);
-const rowOf = i => (i / 9) | 0;
-const colOf = i => i % 9;
+const boxOf = (/** @type {number} */ r, /** @type {number} */ c) => ((r / BOX) | 0) * BOX + ((c / BOX) | 0);
+const rowOf = (/** @type {number} */ i) => (i / 9) | 0;
+const colOf = (/** @type {number} */ i) => i % 9;
 
 export const DIFFICULTIES = ['easy', 'medium', 'hard', 'expert'];
 
@@ -21,6 +26,7 @@ export const DIFFICULTIES = ['easy', 'medium', 'hard', 'expert'];
 // Cada banda: técnica [min, max], un TOPE de huecos `capEmpties` (para los niveles
 // "casi completos" de iniciación) y un suelo de pistas `minClues` (hasta dónde
 // cavar en profundidad cuando se busca exigir una técnica más difícil).
+/** @type {Record<string, Band>} */
 const BANDS = {
   easy:   { min: 1, max: 2,  capEmpties: 28, minClues: 40 }, // singles → casi trivial
   medium: { min: 2, max: 3,  capEmpties: 64, minClues: 32 }, // singles + candidatos bloqueados
@@ -30,6 +36,10 @@ const BANDS = {
 const GEN_ATTEMPTS = 24;
 
 // --- RNG determinista (mulberry32) ---
+/**
+ * @param {number} seed
+ * @returns {() => number} números en [0, 1)
+ */
 export function mulberry32(seed) {
   let a = seed >>> 0;
   return function () {
@@ -40,6 +50,13 @@ export function mulberry32(seed) {
   };
 }
 
+/**
+ * Baraja en el sitio (Fisher-Yates) y devuelve el mismo array.
+ * @template T
+ * @param {T[]} arr
+ * @param {() => number} rng
+ * @returns {T[]}
+ */
 function shuffle(arr, rng) {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = (rng() * (i + 1)) | 0;
@@ -48,10 +65,11 @@ function shuffle(arr, rng) {
   return arr;
 }
 
-const popcount = m => { let n = 0; while (m) { m &= m - 1; n++; } return n; };
-const bitToDigit = bit => 31 - Math.clz32(bit); // bit = 1<<v → v
+const popcount = (/** @type {number} */ m) => { let n = 0; while (m) { m &= m - 1; n++; } return n; };
+const bitToDigit = (/** @type {number} */ bit) => 31 - Math.clz32(bit); // bit = 1<<v → v
 
 // Construye las máscaras fila/col/caja de un tablero.
+/** @param {Grid} board */
 function masks(board) {
   const rows = new Int16Array(9), cols = new Int16Array(9), boxes = new Int16Array(9);
   for (let i = 0; i < SIZE; i++) {
@@ -67,10 +85,16 @@ function masks(board) {
 // Backtracking con bitmasks + MRV (mínimos candidatos primero). `limit` corta el
 // conteo de soluciones (2 basta para verificar unicidad). Devuelve { count, fill }
 // donde fill es la primera solución hallada (Array(81)) o null.
+/**
+ * @param {Grid} board
+ * @param {number} limit
+ * @returns {{ count: number, fill: Grid | null }}
+ */
 function search(board, limit) {
   const work = board.slice();
   const { rows, cols, boxes } = masks(work);
   let count = 0;
+  /** @type {Grid | null} */
   let firstFill = null;
 
   function rec() {
@@ -103,18 +127,36 @@ function search(board, limit) {
   return { count, fill: firstFill };
 }
 
+/**
+ * @param {Grid} board
+ * @param {number} [limit] corta el conteo (2 basta para saber si es única)
+ * @returns {number}
+ */
 export function countSolutions(board, limit = 2) { return search(board, limit).count; }
+/**
+ * @param {Grid} board
+ * @returns {boolean}
+ */
 export function isUnique(board) { return search(board, 2).count === 1; }
 
 // Resuelve un tablero; devuelve la (primera) solución completa o null.
+/**
+ * @param {Grid} board
+ * @returns {Grid | null}
+ */
 export function solve(board) { return search(board, 1).fill; }
 
 // Genera una rejilla completa válida de forma determinista.
+/**
+ * @param {() => number} rng
+ * @returns {Grid}
+ */
 export function generateSolved(rng) {
   const board = new Array(SIZE).fill(0);
   const { rows, cols, boxes } = masks(board);
   const digits = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
+  /** @param {number} i @returns {boolean} */
   function place(i) {
     if (i === SIZE) return true;
     if (board[i]) return place(i + 1);
@@ -136,7 +178,9 @@ export function generateSolved(rng) {
 // ---- Grader humano: técnica más difícil necesaria para resolver con lógica ----
 
 // 27 unidades (9 filas, 9 columnas, 9 cajas) y los 20 pares de cada celda.
+/** @type {number[][]} */
 const UNITS = (() => {
+  /** @type {number[][]} */
   const u = [];
   for (let r = 0; r < 9; r++) { const a = []; for (let c = 0; c < 9; c++) a.push(r * 9 + c); u.push(a); }
   for (let c = 0; c < 9; c++) { const a = []; for (let r = 0; r < 9; r++) a.push(r * 9 + c); u.push(a); }
@@ -146,7 +190,9 @@ const UNITS = (() => {
   }
   return u;
 })();
+/** @type {number[][]} */
 const PEERLIST = (() => {
+  /** @type {number[][]} */
   const p = Array.from({ length: SIZE }, () => []);
   for (let i = 0; i < SIZE; i++) {
     const set = new Set();
@@ -155,24 +201,46 @@ const PEERLIST = (() => {
   }
   return p;
 })();
+/** @type {Map<number, number[][]>} */
 const _combos = new Map();
+/**
+ * Combinaciones de k índices entre 0..n-1 (memoizadas).
+ * @param {number} n
+ * @param {number} k
+ * @returns {number[][]}
+ */
 function kcombos(n, k) {
   const key = n * 10 + k;
-  if (_combos.has(key)) return _combos.get(key);
-  const res = [], c = [];
-  (function rec(start) {
+  const hit = _combos.get(key);
+  if (hit) return hit;
+  /** @type {number[][]} */
+  const res = [];
+  /** @type {number[]} */
+  const c = [];
+  (function rec(/** @type {number} */ start) {
     if (c.length === k) { res.push(c.slice()); return; }
     for (let i = start; i < n; i++) { c.push(i); rec(i + 1); c.pop(); }
   })(0);
   _combos.set(key, res);
   return res;
 }
+/**
+ * @param {Grid} cells
+ * @param {number} i
+ * @returns {number}
+ */
 function candMaskFor(cells, i) {
   let used = 0;
   for (const j of PEERLIST[i]) if (cells[j]) used |= 1 << cells[j];
   return (~used) & ALL;
 }
 
+/**
+ * @param {Grid} cells
+ * @param {Int16Array} cand
+ * @param {number} size
+ * @returns {boolean}
+ */
 function nakedSubset(cells, cand, size) {
   for (const u of UNITS) {
     const empties = u.filter(i => !cells[i]);
@@ -192,6 +260,11 @@ function nakedSubset(cells, cand, size) {
   return false;
 }
 
+/**
+ * @param {Grid} cells
+ * @param {Int16Array} cand
+ * @returns {boolean}
+ */
 function lockedCandidates(cells, cand) {
   // Pointing: en una caja, si todos los candidatos de v caen en una fila/col → eliminar fuera de la caja.
   for (let b = 0; b < 9; b++) {
@@ -233,12 +306,16 @@ function lockedCandidates(cells, cand) {
 
 // Resuelve aplicando técnicas humanas de menor a mayor; devuelve la técnica más
 // difícil usada, o 99 si se atasca (requiere algo más avanzado / búsqueda).
+/**
+ * @param {Grid} puzzle
+ * @returns {{ solved: boolean, maxLevel: number }}
+ */
 export function grade(puzzle) {
   const cells = puzzle.slice();
   const cand = new Int16Array(SIZE);
   for (let i = 0; i < SIZE; i++) cand[i] = cells[i] ? 0 : candMaskFor(cells, i);
   let maxLevel = 0;
-  const place = (i, v) => { cells[i] = v; cand[i] = 0; const bit = 1 << v; for (const p of PEERLIST[i]) cand[p] &= ~bit; };
+  const place = (/** @type {number} */ i, /** @type {number} */ v) => { cells[i] = v; cand[i] = 0; const bit = 1 << v; for (const p of PEERLIST[i]) cand[p] &= ~bit; };
 
   for (;;) {
     let filled = true;
@@ -274,6 +351,12 @@ export function grade(puzzle) {
 // iniciación: quedan "casi completos") o el SUELO de pistas (bandas difíciles:
 // cava hondo para exigir técnicas más duras). El tope de técnica hace que cavar
 // más no vuelva el puzzle "imposible" para la banda.
+/**
+ * @param {Grid} solution
+ * @param {Band} band
+ * @param {() => number} rng
+ * @returns {{ puzzle: Grid, clues: number }}
+ */
 function digToBand(solution, band, rng) {
   const puzzle = solution.slice();
   const cells = shuffle([...Array(SIZE).keys()], rng);
@@ -299,6 +382,10 @@ function digToBand(solution, band, rng) {
 // { maxLevel, minLevel, holes }) a una banda { min, max, floor }. `holes` = nº de
 // casillas vacías objetivo (floor de pistas = 81 − holes); así un nivel "casi
 // completo" se pide con pocos holes.
+/**
+ * @param {DifficultySpec} spec
+ * @returns {Band}
+ */
 function resolveBand(spec) {
   if (typeof spec === 'string') return BANDS[spec] || BANDS.medium;
   return {
@@ -312,9 +399,15 @@ function resolveBand(spec) {
 // Genera un puzzle de la dificultad pedida (graduado por técnica y por nº de
 // huecos), determinista por semilla: prueba sub-semillas hasta caer en la banda;
 // si ninguna encaja, devuelve la más cercana.
+/**
+ * @param {DifficultySpec} spec
+ * @param {number} seed
+ * @returns {GeneratedPuzzle}
+ */
 export function generate(spec = 'medium', seed) {
   const band = resolveBand(spec);
   const s = (seed >>> 0) || 1;
+  /** @type {Omit<GeneratedPuzzle, 'seed'> | null} */
   let best = null, bestScore = -Infinity;
   for (let a = 0; a < GEN_ATTEMPTS; a++) {
     const rng = mulberry32((s + a * 0x9e3779b1) >>> 0);
@@ -329,12 +422,18 @@ export function generate(spec = 'medium', seed) {
     const score = -(over * 2 + under);
     if (score > bestScore) { bestScore = score; best = { puzzle, solution, clues, level: g.maxLevel }; }
   }
+  // GEN_ATTEMPTS > 0 y el primer intento siempre supera -Infinity: aquí `best` existe.
+  if (!best) throw new Error('sudoku: generator produced no candidate');
   return { puzzle: best.puzzle, solution: best.solution, seed: s, clues: best.clues, level: best.level };
 }
 
 // --- Helpers de juego ---
 
 // Índices que comparten fila, columna o caja con `i` (sin incluir a `i`).
+/**
+ * @param {number} i
+ * @returns {Set<number>}
+ */
 export function peers(i) {
   const r = rowOf(i), c = colOf(i), b = boxOf(r, c);
   const set = new Set();
@@ -346,8 +445,14 @@ export function peers(i) {
 }
 
 // Conjunto de índices en conflicto (mismo dígito repetido en fila/col/caja).
+/**
+ * @param {Grid} board
+ * @returns {Set<number>}
+ */
 export function conflicts(board) {
+  /** @type {Set<number>} */
   const bad = new Set();
+  /** @type {number[][]} */
   const groups = [];
   for (let r = 0; r < 9; r++) { const g = []; for (let c = 0; c < 9; c++) g.push(r * 9 + c); groups.push(g); }
   for (let c = 0; c < 9; c++) { const g = []; for (let r = 0; r < 9; r++) g.push(r * 9 + c); groups.push(g); }
@@ -357,23 +462,33 @@ export function conflicts(board) {
     groups.push(g);
   }
   for (const g of groups) {
+    /** @type {Map<number, number>} */
     const seen = new Map();
     for (const i of g) {
       const v = board[i];
       if (!v) continue;
-      if (seen.has(v)) { bad.add(i); bad.add(seen.get(v)); }
+      const prev = seen.get(v);
+      if (prev !== undefined) { bad.add(i); bad.add(prev); }
       else seen.set(v, i);
     }
   }
   return bad;
 }
 
+/**
+ * @param {Grid} board
+ * @returns {boolean}
+ */
 export function isComplete(board) {
   for (let i = 0; i < SIZE; i++) if (!board[i]) return false;
   return conflicts(board).size === 0;
 }
 
 // Cuántas veces aparece cada dígito (para el contador del teclado numérico).
+/**
+ * @param {Grid} board
+ * @returns {number[]} índice = dígito
+ */
 export function digitCounts(board) {
   const counts = new Array(10).fill(0);
   for (let i = 0; i < SIZE; i++) if (board[i]) counts[board[i]]++;
@@ -382,11 +497,19 @@ export function digitCounts(board) {
 
 // --- Codificación para compartir / persistir ---
 // Givens como cadena de 81 dígitos (0 = vacío). Compacta e indexable-segura.
+/**
+ * @param {Grid} board
+ * @returns {string} 81 dígitos
+ */
 export function encodeGivens(board) {
   let s = '';
   for (let i = 0; i < SIZE; i++) s += (board[i] || 0);
   return s;
 }
+/**
+ * @param {string | null | undefined} str
+ * @returns {Grid | null}
+ */
 export function decodeGivens(str) {
   if (!str || !/^[0-9]{81}$/.test(str)) return null;
   const board = new Array(SIZE);
