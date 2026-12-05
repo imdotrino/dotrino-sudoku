@@ -1,4 +1,5 @@
-# Deploy a GitHub Pages (build de Vite → dist/). Estándar del ecosistema (§11.3).
+# Deploy: build de Vite → dist/ → S3 + CloudFront (dotrino-sites, piloto de salir de GitHub).
+# GitHub Pages sigue publicando hasta que el DNS de sudoku.dotrino.com apunte a CloudFront.
 name: Deploy static content to Pages
 
 on:
@@ -35,6 +36,20 @@ jobs:
         run: npm run type-check
       - name: Build
         run: npm run build
+      - name: AWS credentials (OIDC, sin llave guardada)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::147464502454:role/dotrino-sites-publisher
+          aws-region: us-east-1
+      - name: Deploy to S3 + CloudFront
+        env:
+          APP: sudoku
+        run: |
+          # Los assets llevan hash en el nombre: inmutables, y sin --delete para que una
+          # pestaña abierta con la versión anterior siga encontrando los suyos.
+          aws s3 sync dist/assets "s3://dotrino-sites/$APP/assets" --cache-control "public, max-age=31536000, immutable" --only-show-errors
+          aws s3 sync dist "s3://dotrino-sites/$APP" --exclude "assets/*" --exclude CNAME --cache-control no-cache --delete --only-show-errors
+          aws cloudfront create-invalidation --distribution-id EDG773ONB1TX1 --paths "/$APP/*" --query Invalidation.Id --output text
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
