@@ -47,7 +47,7 @@ npm run dev      # desarrollo
 npm run build    # build a dist/
 ```
 
-Despliegue: **GitHub Pages** vía GitHub Actions (`.github/workflows/deploy.yml`).
+Despliegue: **dotrino-forge** (S3 + CloudFront). Un `git push` a `main` construye y publica en `sudoku.dotrino.com`; la configuración es el bloque `dotrino` del `package.json`.
 
 ## Apoya al proyecto
 
